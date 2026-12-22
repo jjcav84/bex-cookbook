@@ -19,7 +19,7 @@ use serde_json::json;
 /// in at a height already scanned still has its logs read.
 const WINDOW: u64 = 3;
 /// Most blocks per `eth_getLogs` call when the cursor lags the head.
-pub const LOG_CHUNK: u64 = 100;
+pub const LOG_CHUNK: u64 = 8;
 /// A cursor seeded from the earliest send reaches back at most this many blocks, so a
 /// stale DB cannot trigger a days-long rescan.
 const MAX_SEED_LAG: i64 = 1000;
