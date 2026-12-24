@@ -100,7 +100,11 @@ pub async fn probe_groups(
 ) -> ProbeOut {
     let probes: Vec<_> = groups
         .iter()
-        .map(|g| (g.clone(), probe_group(client, cfg, g, wei_per_gas)))
+        .map(|g| {
+            let probe = probe_group(client, cfg, g, wei_per_gas);
+            let owned = g.clone();
+            async move { (owned, probe.await) }
+        })
         .collect();
     let mut out = ProbeOut::default();
     let mut stream = futures::stream::iter(probes).buffer_unordered(cfg.gate_concurrency);
