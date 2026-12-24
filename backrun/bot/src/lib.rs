@@ -4,6 +4,7 @@ pub mod abi;
 pub mod config;
 pub mod cycles;
 pub mod floor;
+pub mod gate;
 pub mod groups;
 pub mod head;
 pub mod request;

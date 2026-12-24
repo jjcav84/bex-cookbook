@@ -79,9 +79,18 @@ pub struct BotConfig {
     /// the post-commit state. Code mode only: the builder's bundle hash omits the uuid.
     #[serde(default = "d_copies")]
     pub request_copies: usize,
-    /// How `replacementUuid` is keyed (`request::build_group_request`).
+    /// How `replacementUuid` is keyed (`request::build_group_request`). With `sim_gate` on the
+    /// key is the fixed gate slot instead of the request name (`gate::slot_key`).
     #[serde(default)]
     pub uuid_mode: UuidMode,
+    /// Probe before sending (`gate.rs`): at each head every group is evaluated locally with the
+    /// request's own compute and floor, and only profitable groups go out, ranked by probed
+    /// profit, keyed to fixed replacement slots. Default false: every group goes out every block.
+    #[serde(default)]
+    pub sim_gate: bool,
+    /// Probes in flight at once when `sim_gate` is on.
+    #[serde(default = "d_gate_concurrency")]
+    pub gate_concurrency: usize,
 
     // Timing.
     /// Wait after a new head before the first send. 200 by default: the builder stops admitting
@@ -175,6 +184,9 @@ fn d_group() -> usize {
 fn d_copies() -> usize {
     1
 }
+fn d_gate_concurrency() -> usize {
+    16
+}
 fn d_send_delay() -> u64 {
     200
 }
@@ -228,6 +240,12 @@ pub fn load_bot(path: &Path) -> Result<BotConfig> {
     }
     if cfg.request_copies > 1 && cfg.solver_code.is_none() {
         bail!("request_copies > 1 needs solver_code: the builder's bundle hash omits the replacementUuid, so copies with one deployed solver are one request");
+    }
+    if cfg.gate_concurrency == 0 || cfg.gate_concurrency > 64 {
+        bail!(
+            "gate_concurrency must be in 1..=64, got {}",
+            cfg.gate_concurrency
+        );
     }
     if !(cfg.gas_margin.is_finite() && cfg.gas_margin >= 1.0) {
         bail!(

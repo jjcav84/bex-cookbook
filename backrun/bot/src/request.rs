@@ -204,6 +204,21 @@ pub fn build_group_request(
     wei_per_gas: U256,
     signer: Address,
 ) -> BexRequest {
+    build_group_request_keyed(cfg, g, &g.name, target_block, wei_per_gas, signer)
+}
+
+/// `build_group_request` with the replacement-uuid key given apart from the group name: the sim
+/// gate keys uuids to fixed slots (`gate::slot_key`), so a rotating selection cannot proliferate
+/// replacement streams past the builder's per-signer pending cap. The compute target stays keyed
+/// by the group name: it exists to be fresh per request, which the name already gives per group.
+pub fn build_group_request_keyed(
+    cfg: &BotConfig,
+    g: &Group,
+    uuid_key: &str,
+    target_block: u64,
+    wei_per_gas: U256,
+    signer: Address,
+) -> BexRequest {
     let recipient = cfg.payout_address.unwrap_or(signer);
     let calldata = match g.cycles.as_slice() {
         [c] => solve_calldata(
@@ -226,8 +241,8 @@ pub fn build_group_request(
     BexRequest {
         target_block,
         replacement_uuid: match cfg.uuid_mode {
-            UuidMode::Parity => parity_uuid(signer, &g.name, target_block),
-            UuidMode::Cycle => replacement_uuid(signer, &g.name),
+            UuidMode::Parity => parity_uuid(signer, uuid_key, target_block),
+            UuidMode::Cycle => replacement_uuid(signer, uuid_key),
         }
         .to_string(),
         replacement_seq_number: target_block,

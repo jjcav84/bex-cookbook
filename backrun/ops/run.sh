@@ -59,6 +59,9 @@ for v in BEX_BUILDER_SHARE_BPS BEX_PENDING_CAP BEX_GROUP_SIZE BEX_REQUEST_COPIES
 done
 case $DURATION in *[!0-9]* | 0*) echo "run SECONDS must be a positive whole number" >&2; exit 2 ;; esac
 
+# BEX_SIM_GATE: any of 1/true/yes writes sim_gate = true (probe-before-send, gate.rs).
+case ${BEX_SIM_GATE:-} in 1 | true | yes) SIM_GATE=true ;; *) SIM_GATE=false ;; esac
+
 # bot.toml can hold RPC URLs with keys: only this user can read it.
 mkdir -p "$WORKDIR"
 umask 077
@@ -81,6 +84,7 @@ select = "top"
 send_delay_ms = 200
 group_size = ${BEX_GROUP_SIZE:-4}
 request_copies = ${BEX_REQUEST_COPIES:-1}
+sim_gate = $SIM_GATE
 db_path = "$WORKDIR/bex-backrun.sqlite"
 EOF
 

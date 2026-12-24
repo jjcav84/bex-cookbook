@@ -11,12 +11,16 @@
 //!
 //! A newer head stops the sends of older batches that did not start yet (`superseded`). The
 //! first answer that says the builder does not admit the signer stops the run.
+//!
+//! With `sim_gate` on (`gate.rs`), a batch first probes every group locally with the request's
+//! own compute and floor, and only the profitable ones are sent, keyed to fixed replacement
+//! slots. A head with no profitable group sends nothing.
 use crate::config::{BotConfig, Select};
 use crate::cycles::Cycle;
 use crate::floor::{next_base_fee, wei_per_gas};
 use crate::groups::{group_cycles, Group};
 use crate::head::Head;
-use crate::request::build_group_request;
+use crate::request::{build_group_request, build_group_request_keyed};
 use crate::sender::{envelope, not_admitted, not_admitted_error, retryable, send_bundle};
 use crate::store::{now, Record, Store};
 use alloy::primitives::Address;
@@ -82,10 +86,19 @@ pub async fn run_until(
     store: Arc<dyn Store>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let groups: Vec<Group> = select_groups(cfg, cycles)?
-        .iter()
-        .flat_map(|g| (0..cfg.request_copies).map(|k| g.copy(k)))
-        .collect();
+    // The ungated loop fixes its requests once: the budget-truncated groups, copies expanded.
+    // The gate instead probes the whole group universe every head: selection is per-block, so
+    // nothing is truncated here, and copies expand only after each head's survivors are known.
+    let groups: Vec<Group> = if cfg.sim_gate {
+        group_cycles(cycles, cfg.group_size)
+    } else {
+        select_groups(cfg, cycles)?
+            .iter()
+            .flat_map(|g| (0..cfg.request_copies).map(|k| g.copy(k)))
+            .collect()
+    };
+    let groups = Arc::new(groups);
+    let cfg = Arc::new(cfg.clone());
     let ctx = Arc::new(Ctx {
         client: reqwest::Client::new(),
         signer,
@@ -128,8 +141,12 @@ pub async fn run_until(
         }
         ctx.latest.store(target, Ordering::SeqCst);
         while batches.try_join_next().is_some() {}
-        let bodies = request_bodies(cfg, &groups, &h, ctx.signer.address());
-        batches.spawn(send_batch(ctx.clone(), target, bodies));
+        if cfg.sim_gate {
+            batches.spawn(gated_batch(ctx.clone(), cfg.clone(), groups.clone(), h, target));
+        } else {
+            let bodies = request_bodies(&cfg, &groups, &h, ctx.signer.address());
+            batches.spawn(send_batch(ctx.clone(), target, bodies));
+        }
     }
     while batches.join_next().await.is_some() {}
     if let Some((url, said)) = rejected.borrow().clone() {
@@ -218,6 +235,52 @@ pub fn select_groups(cfg: &BotConfig, cycles: &[Cycle]) -> Result<Vec<Group>> {
 
 /// The result of one send, for the batch log line: (endpoint index, error, retries).
 type SendResult = (usize, Option<String>, u32);
+
+/// One gated batch: probe the whole group universe against the head's state, then send the
+/// survivors. The probe runs inside the batch task, not the head loop: it takes seconds, and
+/// heads cannot wait. Survivors keyed to fixed replacement slots (`gate::slot_key`), so the
+/// signer never presents more replacement streams than the pending budget, however the
+/// selection rotates. A probe that finishes after a newer head sends nothing: its state is stale.
+async fn gated_batch(
+    ctx: Arc<Ctx>,
+    cfg: Arc<BotConfig>,
+    groups: Arc<Vec<Group>>,
+    h: Head,
+    target: u64,
+) {
+    let wpg = wei_per_gas(&cfg, next_base_fee(&h));
+    let out = crate::gate::probe_groups(&ctx.client, &cfg, &groups, wpg).await;
+    let best = out
+        .survivors
+        .first()
+        .map(|(_, p)| p.to_string())
+        .unwrap_or_else(|| "-".into());
+    tracing::info!(
+        target,
+        probed = groups.len(),
+        survivors = out.survivors.len(),
+        reverted = out.reverted,
+        errored = out.errored,
+        best_profit_wei = %best,
+        "gate probe"
+    );
+    if out.survivors.is_empty() {
+        return;
+    }
+    if ctx.latest.load(Ordering::SeqCst) != target {
+        return; // the probe outlived its head: the survivors are stale
+    }
+    let group_budget = cfg.pending_budget() / cfg.request_copies;
+    let slots = crate::gate::slotted(out.survivors, group_budget, cfg.request_copies);
+    let bodies: Vec<(String, Vec<u8>)> = slots
+        .iter()
+        .map(|(g, key)| {
+            let r = build_group_request_keyed(&cfg, g, key, target, wpg, ctx.signer.address());
+            (g.name.clone(), envelope("bex_sendBundle", &r))
+        })
+        .collect();
+    send_batch(ctx, target, bodies).await;
+}
 
 /// Sends every body of one head to every endpoint, after `send_delay_ms`.
 async fn send_batch(ctx: Arc<Ctx>, target: u64, bodies: Vec<(String, Vec<u8>)>) {
