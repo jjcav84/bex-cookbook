@@ -18,6 +18,8 @@ cargo fmt --check
 python3 -m unittest cycles/test_build.py
 cd contracts && forge fmt --check && forge test   # the 10 fork suites skip without ETH_RPC_URL
 ETH_RPC_URL=<archive RPC> forge test              # fork suites, pinned to FORK_BLOCK in test/ForkBlock.sol
+                                                  # the pin must sit inside your RPC's archive window (hosted
+                                                  # RPCs keep ~10k blocks — repin or pass FORK_BLOCK=<block>)
 ```
 
 Tests live in `bot/tests/` (request bodies, signatures and uuids are pinned in `tests/request.rs`), in

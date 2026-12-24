@@ -1905,15 +1905,6 @@ legs = [
   { version = 4, token_in = "0x4E67DB19044549fF420860834c91b45BaD298722", token_out = "0x0000000000000000000000000000000000000000", fee = 10000, tick_spacing = 200 },
 ]
 
-# 29 arbs, $123 / 30d (robust $52), mixed
-[[cycles]]
-name = "eth_fold_usdc__v4_3000_v4_3000_v3_100"
-legs = [
-  { version = 4, token_in = "0x0000000000000000000000000000000000000000", token_out = "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904", fee = 3000, tick_spacing = 60 },
-  { version = 4, token_in = "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904", token_out = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", fee = 3000, tick_spacing = 60 },
-  { version = 3, token_in = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", token_out = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", fee = 100, tick_spacing = 1 },
-]
-
 # 36 arbs, $122 / 30d (robust $51), mixed
 [[cycles]]
 name = "eth_nmr__v4_2900_v3_10000"
@@ -2607,15 +2598,6 @@ legs = [
   { version = 4, token_in = "0x0000000000000000000000000000000000000000", token_out = "0x8C45bC48a451F48cca403ff2DDba2dA0EA68c404", fee = 3000, tick_spacing = 60 },
   { version = 4, token_in = "0x8C45bC48a451F48cca403ff2DDba2dA0EA68c404", token_out = "0xdAC17F958D2ee523a2206206994597C13D831ec7", fee = 35000, tick_spacing = 350 },
   { version = 4, token_in = "0xdAC17F958D2ee523a2206206994597C13D831ec7", token_out = "0x0000000000000000000000000000000000000000", fee = 100, tick_spacing = 1 },
-]
-
-# 21 arbs, $12 / 30d (robust $7), pure-ETH
-[[cycles]]
-name = "eth_fold_usdc__v4_3000_v4_3000_v4_100"
-legs = [
-  { version = 4, token_in = "0x0000000000000000000000000000000000000000", token_out = "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904", fee = 3000, tick_spacing = 60 },
-  { version = 4, token_in = "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904", token_out = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", fee = 3000, tick_spacing = 60 },
-  { version = 4, token_in = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", token_out = "0x0000000000000000000000000000000000000000", fee = 100, tick_spacing = 1 },
 ]
 
 # 87 arbs, $59 / 30d (robust $7), pure-ETH

@@ -96,7 +96,7 @@ contract EndToEndTest is ForkTest {
     }
 
     function test_builderCalldata_decodesAsExecute() public {
-        push(USDC_WETH_V3_1BP, false, 300 ether);
+        push(USDC_WETH_V3_1BP, false, 30 ether); // pool holds <1M USDC: a 300-ETH sell overruns it
         (bool ok, bytes memory ret) =
             address(solver).staticcall(abi.encodeCall(solver.solve, (cycleV3V3(), 0, 0, 10000, address(0), TAG)));
         assertTrue(ok);
@@ -123,7 +123,7 @@ contract EndToEndTest is ForkTest {
     }
 
     function test_fullFlow_asBuilder() public {
-        push(USDC_WETH_V3_1BP, false, 300 ether);
+        push(USDC_WETH_V3_1BP, false, 30 ether); // pool holds <1M USDC: a 300-ETH sell overruns it
         (bool ok, bytes memory ret) =
             address(solver).staticcall(abi.encodeCall(solver.solve, (cycleV3V3(), 0, 0, 9000, address(0), TAG)));
         assertTrue(ok);
