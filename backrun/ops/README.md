@@ -57,6 +57,15 @@ key sits in a plain file.
 | `BEX_REQUEST_COPIES` | `1` | Requests per group per block |
 | `BEX_MIN_PROFIT_WEI` | `0` | Lower bound of the profit floor |
 | `BEX_WORKDIR` | `ops/work` | Where `bot.toml`, `runs.log` and the database go |
+| `BEX_SIM_GATE` | off | `1`/`true`/`yes`: probe before sending — at each head every group is evaluated locally with the request's own compute and floor, and only profitable groups go out, keyed to fixed replacement slots. A head with no profitable group sends nothing; probe failures fail closed. |
+
+## The sim gate
+
+With the gate on, `run` no longer sends every group every block. Each new head starts a probe pass: one `eth_call` per group, the same `solveMany` the builder would run, with the same floor the request would carry. Groups that return a plan go out ranked by probed profit, at most the pending budget of them; groups that revert — the common case, `NoProfit` — are not sent, because a reverting request can never be included and still costs a pending slot. Expect most heads to send nothing. The per-head log line reads `gate probe` with probed, survivors, reverted and errored counts: a growing `errored` count means the node, not the market.
+
+Gate submissions key their `replacementUuid` to fixed slots (`gate-slot-<i>`), never to group names. The builder admits at most `pending_cap` replacement streams per signer and drops over-cap streams without an error; under a rotating selection, name-keyed uuids would proliferate streams past the cap. Slot-keyed streams never exceed the budget whatever the selection does, and `replacementSeqNumber` stays the target block as before.
+
+Probe cost: one `eth_call` per group per head, `gate_concurrency` at a time (16 by default). That is the node's load, not the builder's: measure it before pointing at a metered endpoint.
 
 The script fixes the other settings: `gas_margin = 1.0`, `select = "top"`, `send_delay_ms = 200`. See `bot/README.md` for each setting.
 It stops if a value holds `"`, `\` or a newline, or if a number is not decimal digits.
