@@ -1973,32 +1973,6 @@
   ]
  },
  {
-  "name": "eth_fold_usdc__v4_3000_v4_3000_v3_100",
-  "legs": [
-   {
-    "version": 4,
-    "tokenIn": "0x0000000000000000000000000000000000000000",
-    "tokenOut": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "tokenOut": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 3,
-    "tokenIn": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "tokenOut": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
-    "fee": 100,
-    "tickSpacing": 1
-   }
-  ]
- },
- {
   "name": "eth_cirbtc_usdc__v3_100_v3_100_v3_100",
   "legs": [
    {
@@ -2918,32 +2892,6 @@
     "tokenOut": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
     "fee": 100,
     "tickSpacing": 1
-   }
-  ]
- },
- {
-  "name": "eth_usdc_fold__v3_100_v4_3000_v4_3000",
-  "legs": [
-   {
-    "version": 3,
-    "tokenIn": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
-    "tokenOut": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "fee": 100,
-    "tickSpacing": 1
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "tokenOut": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "tokenOut": "0x0000000000000000000000000000000000000000",
-    "fee": 3000,
-    "tickSpacing": 60
    }
   ]
  },
@@ -8002,32 +7950,6 @@
    {
     "version": 4,
     "tokenIn": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-    "tokenOut": "0x0000000000000000000000000000000000000000",
-    "fee": 100,
-    "tickSpacing": 1
-   }
-  ]
- },
- {
-  "name": "eth_fold_usdc__v4_3000_v4_3000_v4_100",
-  "legs": [
-   {
-    "version": 4,
-    "tokenIn": "0x0000000000000000000000000000000000000000",
-    "tokenOut": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "tokenOut": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
     "tokenOut": "0x0000000000000000000000000000000000000000",
     "fee": 100,
     "tickSpacing": 1
@@ -16760,32 +16682,6 @@
     "tokenOut": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
     "fee": 3000,
     "tickSpacing": 0
-   }
-  ]
- },
- {
-  "name": "eth_usdc_fold__v4_100_v4_3000_v4_3000",
-  "legs": [
-   {
-    "version": 4,
-    "tokenIn": "0x0000000000000000000000000000000000000000",
-    "tokenOut": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "fee": 100,
-    "tickSpacing": 1
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "tokenOut": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "fee": 3000,
-    "tickSpacing": 60
-   },
-   {
-    "version": 4,
-    "tokenIn": "0xE172e9B6cfBeeB5593bDcE3f077356FDb33af904",
-    "tokenOut": "0x0000000000000000000000000000000000000000",
-    "fee": 3000,
-    "tickSpacing": 60
    }
   ]
  },

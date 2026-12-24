@@ -44,6 +44,7 @@ EXCLUDED_TOKENS = {
     "0xa7d12701385abb9814f220d2df705b9fe75bfdfa": "SCADA: transfer out of its pool reverts",
     # Auto-sells into its WETH pair on transfer; the solver's orientation flip would execute it (UniswapV2: K).
     "0x8dce83eca4af45dbe618da1779f9aaca43201084": "AIKEK: auto-sells into its WETH pair on transfer",
+    "0xe172e9b6cfbeeb5593bdce3f077356fdb33af904": "FOLD: transfer out of its pool delivers 0",
 }
 
 # ---- keccak256 (the original Keccak padding, not NIST SHA3), for CREATE2 and EIP-55 ----
