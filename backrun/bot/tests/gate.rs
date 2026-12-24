@@ -149,7 +149,11 @@ impl Respond for Oracle {
         let data = v["params"][0]["data"].as_str().unwrap_or("0x");
         let bytes = alloy::hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
         let hit = first_mark(&bytes).is_some_and(|m| self.profitable.contains(&m));
-        let body = if hit { profit_body(id) } else { revert_body(id) };
+        let body = if hit {
+            profit_body(id)
+        } else {
+            revert_body(id)
+        };
         ResponseTemplate::new(200).set_body_json(body)
     }
 }
@@ -175,9 +179,17 @@ impl Respond for RotatingOracle {
         let data = v["params"][0]["data"].as_str().unwrap_or("0x");
         let bytes = alloy::hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
         let round = n / self.groups.max(1);
-        let wanted = if round == 0 { &self.first } else { &self.second };
+        let wanted = if round == 0 {
+            &self.first
+        } else {
+            &self.second
+        };
         let hit = first_mark(&bytes).is_some_and(|m| wanted.contains(&m));
-        let body = if hit { profit_body(id) } else { revert_body(id) };
+        let body = if hit {
+            profit_body(id)
+        } else {
+            revert_body(id)
+        };
         ResponseTemplate::new(200).set_body_json(body)
     }
 }
@@ -200,9 +212,15 @@ async fn test_gate_silence_when_nothing_is_profitable() {
     .await;
     let cfg = gated_cfg(&[b.uri()], &n.uri(), 256, "");
     let store = Arc::new(MemStore::default());
-    run(&cfg, &cycles(3), signer(), heads(vec![(10, 0)]), store.clone())
-        .await
-        .unwrap();
+    run(
+        &cfg,
+        &cycles(3),
+        signer(),
+        heads(vec![(10, 0)]),
+        store.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(bodies(&b).await.len(), 0);
     assert_eq!(store.records().len(), 0);
     assert!(calls.load(Ordering::SeqCst) >= 1, "the gate did probe");
@@ -221,9 +239,15 @@ async fn test_gate_sends_only_profitable_groups() {
     .await;
     let cfg = gated_cfg(&[b.uri()], &n.uri(), 256, "");
     let store = Arc::new(MemStore::default());
-    run(&cfg, &cycles(3), signer(), heads(vec![(10, 0)]), store.clone())
-        .await
-        .unwrap();
+    run(
+        &cfg,
+        &cycles(3),
+        signer(),
+        heads(vec![(10, 0)]),
+        store.clone(),
+    )
+    .await
+    .unwrap();
     let bs = bodies(&b).await;
     assert_eq!(bs.len(), 2);
     assert!(bs.iter().all(|v| v["params"][0]["targetBlock"] == 11));
@@ -246,9 +270,15 @@ async fn test_gate_never_exceeds_the_pending_cap() {
     .await;
     let cfg = gated_cfg(&[b.uri()], &n.uri(), 2, "");
     let store = Arc::new(MemStore::default());
-    run(&cfg, &cycles(4), signer(), heads(vec![(10, 0)]), store.clone())
-        .await
-        .unwrap();
+    run(
+        &cfg,
+        &cycles(4),
+        signer(),
+        heads(vec![(10, 0)]),
+        store.clone(),
+    )
+    .await
+    .unwrap();
     let bs = bodies(&b).await;
     assert_eq!(bs.len(), 2, "cap 2 with 4 profitable: exactly 2 go out");
     let mut uuids: Vec<_> = bs
@@ -301,21 +331,33 @@ async fn test_slot_uuid_is_stable_while_the_group_rotates() {
         .collect();
     assert_eq!(uuids[0], uuids[1], "same slot stream on both heads");
     let slot0 = replacement_uuid(key.address(), "gate-slot-0");
-    assert_eq!(uuids[0], slot0.to_string(), "the stream is keyed to the slot");
+    assert_eq!(
+        uuids[0],
+        slot0.to_string(),
+        "the stream is keyed to the slot"
+    );
     for name in ["c0", "c1"] {
         let named = replacement_uuid(key.address(), name);
         assert_ne!(uuids[0], named.to_string(), "not keyed to a group name");
     }
     let datas: Vec<&str> = bs
         .iter()
-        .map(|v| v["params"][0]["bex"]["compute"]["calldata"].as_str().unwrap())
+        .map(|v| {
+            v["params"][0]["bex"]["compute"]["calldata"]
+                .as_str()
+                .unwrap()
+        })
         .collect();
     assert_ne!(datas[0], datas[1], "the group inside the slot did rotate");
     let seqs: Vec<u64> = bs
         .iter()
         .map(|v| v["params"][0]["replacementSeqNumber"].as_u64().unwrap())
         .collect();
-    assert_eq!(seqs, [11, 12], "seq is the target block, monotonic per stream");
+    assert_eq!(
+        seqs,
+        [11, 12],
+        "seq is the target block, monotonic per stream"
+    );
 }
 
 /// A dead node fails closed: probe errors count as unprofitable, nothing is sent, no panic.
@@ -325,9 +367,15 @@ async fn test_gate_fails_closed_when_the_node_is_dead() {
     // nothing listens on localhost:2
     let cfg = gated_cfg(&[b.uri()], "http://localhost:2", 256, "");
     let store = Arc::new(MemStore::default());
-    run(&cfg, &cycles(2), signer(), heads(vec![(10, 0)]), store.clone())
-        .await
-        .unwrap();
+    run(
+        &cfg,
+        &cycles(2),
+        signer(),
+        heads(vec![(10, 0)]),
+        store.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(bodies(&b).await.len(), 0);
     assert_eq!(store.records().len(), 0);
 }

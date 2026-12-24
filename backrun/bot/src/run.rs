@@ -142,7 +142,13 @@ pub async fn run_until(
         ctx.latest.store(target, Ordering::SeqCst);
         while batches.try_join_next().is_some() {}
         if cfg.sim_gate {
-            batches.spawn(gated_batch(ctx.clone(), cfg.clone(), groups.clone(), h, target));
+            batches.spawn(gated_batch(
+                ctx.clone(),
+                cfg.clone(),
+                groups.clone(),
+                h,
+                target,
+            ));
         } else {
             let bodies = request_bodies(&cfg, &groups, &h, ctx.signer.address());
             batches.spawn(send_batch(ctx.clone(), target, bodies));
