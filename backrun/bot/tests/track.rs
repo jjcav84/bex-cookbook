@@ -341,7 +341,7 @@ async fn test_landing_cursor_advances_only_on_success_and_fills_gaps() {
     fail.store(false, Ordering::SeqCst);
     track_head(&cfg, &client, &store, 15, TAG).await; // heads 12..14 skipped
     assert_eq!(cursor().await, 15);
-    track_head(&cfg, &client, &store, 260, TAG).await; // far behind: 100-block chunks
+    track_head(&cfg, &client, &store, 260, TAG).await; // far behind: the catch-up scans in LOG_CHUNK-wide pieces
     assert_eq!(cursor().await, 260);
     assert_eq!(
         *ranges.lock().unwrap(),
@@ -349,9 +349,37 @@ async fn test_landing_cursor_advances_only_on_success_and_fills_gaps() {
             (8, 10),
             (9, 11),
             (11, 15),
-            (16, 115),
-            (116, 215),
-            (216, 260)
+            (16, 23),
+            (24, 31),
+            (32, 39),
+            (40, 47),
+            (48, 55),
+            (56, 63),
+            (64, 71),
+            (72, 79),
+            (80, 87),
+            (88, 95),
+            (96, 103),
+            (104, 111),
+            (112, 119),
+            (120, 127),
+            (128, 135),
+            (136, 143),
+            (144, 151),
+            (152, 159),
+            (160, 167),
+            (168, 175),
+            (176, 183),
+            (184, 191),
+            (192, 199),
+            (200, 207),
+            (208, 215),
+            (216, 223),
+            (224, 231),
+            (232, 239),
+            (240, 247),
+            (248, 255),
+            (256, 260)
         ]
     );
 }
@@ -399,7 +427,7 @@ async fn test_cursor_seed_from_old_sends_is_capped_at_1000_blocks() {
     let store = tmp_store("seed-cap");
     send(&store, 5_000, "c", "http://e:1", HASH); // far older than head - 1000
     track_head(&cfg, &reqwest::Client::new(), &store, 10_000, TAG).await;
-    assert_eq!(ranges.lock().unwrap().first(), Some(&(9_001, 9_100)));
+    assert_eq!(ranges.lock().unwrap().first(), Some(&(9_001, 9_008)));
 }
 
 #[tokio::test]
@@ -418,7 +446,7 @@ async fn test_cursor_seed_from_recent_send_starts_before_it() {
     let store = tmp_store("seed-recent");
     send(&store, 9_900, "c", "http://e:1", HASH);
     track_head(&cfg, &reqwest::Client::new(), &store, 10_000, TAG).await;
-    assert_eq!(ranges.lock().unwrap().first(), Some(&(9_899, 9_998)));
+    assert_eq!(ranges.lock().unwrap().first(), Some(&(9_899, 9_906)));
 }
 
 /// EL mock whose block 10 hash is switchable: logs at 10 (hash b1) always, chain hash `hash`.
