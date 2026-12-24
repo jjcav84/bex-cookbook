@@ -51,6 +51,16 @@ request_copies = 1
 # "parity": one per (group, target block mod 2); halves the budget (pending_cap / 2).
 # uuid_mode = "cycle"
 
+# Probe before sending: at each head every group is evaluated locally with the request's own
+# compute and floor, and only profitable groups go out, ranked by probed profit. A reverting
+# request can never be included, so groups that would revert are not worth a pending slot.
+# Survivors key their replacementUuid to fixed slots (not the group name), so a rotating
+# selection never proliferates replacement streams past pending_cap. A head with no profitable
+# group sends nothing. Probe failures fail closed: nothing is sent.
+# sim_gate = false
+# Probes in flight at once.
+# gate_concurrency = 16
+
 # Wait after a new head before the first send. Keep it short: the builder admits requests for a
 # block until about 3 s before the slot, and does not evaluate a request admitted later.
 send_delay_ms = 200
