@@ -7,4 +7,4 @@ pragma solidity 0.8.26;
 // erigon changeset window (~10k blocks) refresh it monthly; on a full archive node it never
 // needs touching. The fabricated positions make any recent block work, so moving it forward
 // is safe; move it deliberately, in one commit, never casually.
-uint256 constant FORK_BLOCK = 26_628_000;
+uint256 constant FORK_BLOCK = 26_720_000;
