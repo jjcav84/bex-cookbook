@@ -261,31 +261,55 @@ async fn main() -> Result<()> {
         union
     };
 
-    // 3. evaluate candidates live: account data, debt balance, collateral balance
-    let mut rows: Vec<(String, u128, u128, u128)> = Vec::new(); // (owner, debtUnits, aWethUnits, hfScaled)
-    for chunk in candidates.chunks(16) {
-        let mut calls = Vec::new();
-        for owner in chunk {
-            calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
-            calls.push(("eth_call".to_string(), json!([{"to": VARIABLE_DEBT_USDC, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
-            calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
-        }
-        let res = rpc_batch(&client, &url, calls).await?;
-        for (i, owner) in chunk.iter().enumerate() {
-            let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
-            let debt = res.get(i * 3 + 1).cloned().unwrap_or(Value::Null);
-            let coll = res.get(i * 3 + 2).cloned().unwrap_or(Value::Null);
-            let acct_s = acct.as_str().unwrap_or("0x");
-            if acct_s.len() < 2 + 64 * 6 {
-                continue; // no position / call failed
+    // 3. evaluate candidates live: account data, debt balance, collateral balance.
+    // batches of 16 owners (48 calls, under the proxy cap of 50), 4 in flight at a time.
+    use futures::stream::StreamExt;
+    let chunks: Vec<Vec<String>> = candidates.chunks(16).map(|c| c.to_vec()).collect();
+    let n_chunks = chunks.len();
+    let eval_client = client.clone();
+    let eval_url = url.clone();
+    let results: Vec<Vec<(String, u128, u128, u128)>> = futures::stream::iter(chunks.into_iter().enumerate())
+        .map(|(ci, chunk)| {
+            let client = eval_client.clone();
+            let url = eval_url.clone();
+            async move {
+                let mut calls = Vec::new();
+                for owner in &chunk {
+                    calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
+                    calls.push(("eth_call".to_string(), json!([{"to": VARIABLE_DEBT_USDC, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+                    calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+                }
+                let mut out = Vec::new();
+                match rpc_batch(&client, &url, calls).await {
+                    Ok(res) => {
+                        for (i, owner) in chunk.iter().enumerate() {
+                            let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
+                            let debt = res.get(i * 3 + 1).cloned().unwrap_or(Value::Null);
+                            let coll = res.get(i * 3 + 2).cloned().unwrap_or(Value::Null);
+                            let acct_s = acct.as_str().unwrap_or("0x");
+                            if acct_s.len() < 2 + 64 * 6 {
+                                continue;
+                            }
+                            let hf = word(acct_s, 5);
+                            let debt_units = debt.as_str().map(word0).unwrap_or(0);
+                            let coll_units = coll.as_str().map(word0).unwrap_or(0);
+                            out.push((owner.clone(), debt_units, coll_units, hf));
+                        }
+                    }
+                    Err(e) => eprintln!("warn: eval batch {} failed: {}", ci, e),
+                }
+                if ci % 10 == 0 {
+                    eprintln!("  eval progress: batch {} of {}", ci, n_chunks);
+                }
+                out
             }
-            let hf = word(acct_s, 5);
-            let debt_units = debt.as_str().map(word0).unwrap_or(0);
-            let coll_units = coll.as_str().map(word0).unwrap_or(0);
-            rows.push((owner.clone(), debt_units, coll_units, hf));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+    let mut rows: Vec<(String, u128, u128, u128)> = results.into_iter().flatten().collect();
+    rows.sort();
+    rows.dedup();
     eprintln!("evaluated {} positions", rows.len());
 
     // 4. prices for the collateral-coverage check
