@@ -1,0 +1,287 @@
+//! `bex-curate`: build a production watch set for the liquidation lane from chain truth.
+//!
+//! Scans Aave V3 `Borrow` events for the debt asset, evaluates every candidate position live —
+//! variable debt, collateral balance, account health — and writes a `watchset.toml` with the
+//! largest real positions, most-liquidatable-first ordering preserved (largest debt first).
+//!
+//! The scan window and floors are operator judgment; everything downstream of enumeration is
+//! chain-verified. The solver re-verifies every position inside the builder each block, so a
+//! stale entry costs one compute slot and nothing else.
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+// Ethereum mainnet constants, chain-verified 2026-12-27 via pool.getReserveData:
+const AAVE_POOL: &str = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2";
+const AAVE_ORACLE: &str = "0x54586bE62E3c3580375aE3723C145253060Ca0C2";
+const USDC: &str = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+const WETH: &str = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+const VARIABLE_DEBT_USDC: &str = "0x72e95b8931767c79ba4eee721354d6e99a61d004";
+const A_WETH: &str = "0x4d5f47fa6a74757f35c14fd3a6ef8e3c9bc514e8";
+
+// event Borrow(address indexed reserve, address user, address indexed onBehalfOf, uint256 amount,
+//   uint256 interestRateMode, uint256 borrowRate, uint16 indexed referralCode)
+const BORROW_TOPIC: &str = "0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0";
+const SEL_GET_USER_ACCOUNT_DATA: &str = "0xbf92857c";
+const SEL_GET_ASSET_PRICE: &str = "0xb3596f07";
+const SEL_BALANCE_OF: &str = "0x70a08231";
+
+#[derive(Parser, Debug)]
+#[command(about = "curate the liquidation lane watch set from chain truth")]
+struct Args {
+    /// Ethereum mainnet JSON-RPC URL
+    #[arg(long, env = "BEX_RPC_HTTP", default_value = "http://localhost:4000/rpc/ethereum")]
+    rpc: String,
+    /// output watchset path
+    #[arg(long, default_value = "watchset/watchset.toml")]
+    out: String,
+    /// blocks to look back for Borrow events (7200/day)
+    #[arg(long, default_value_t = 650_000)]
+    lookback_blocks: u64,
+    /// prefilter: ignore borrowers whose largest single borrow is below this, USD
+    #[arg(long, default_value_t = 10_000)]
+    min_borrow_usd: u64,
+    /// keep positions with current debt above this, USD
+    #[arg(long, default_value_t = 10_000)]
+    min_debt_usd: u64,
+    /// keep positions with health factor below this (1e18 = 1.0)
+    #[arg(long, default_value_t = 2.5)]
+    max_health_factor: f64,
+    /// positions to write, largest debt first (the pending cap budgets the shards)
+    #[arg(long, default_value_t = 14)]
+    max_users: usize,
+}
+
+fn pad32_addr(addr: &str) -> String {
+    format!("{:0>64}", addr.trim_start_matches("0x"))
+}
+
+fn encode_call(sel: &str, addr: &str) -> String {
+    format!("{}{}", sel, pad32_addr(addr))
+}
+
+async fn rpc(client: &reqwest::Client, url: &str, method: &str, params: Value) -> Result<Value> {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    let resp: Value = client.post(url).json(&body).send().await?.json().await?;
+    if let Some(err) = resp.get("error") {
+        anyhow::bail!("{}: {}", method, err);
+    }
+    Ok(resp["result"].take())
+}
+
+async fn rpc_batch(client: &reqwest::Client, url: &str, calls: Vec<(String, Value)>) -> Result<Vec<Value>> {
+    if calls.is_empty() {
+        return Ok(vec![]);
+    }
+    let body: Value = Value::Array(
+        calls
+            .iter()
+            .enumerate()
+            .map(|(i, (m, p))| json!({"jsonrpc":"2.0","id":i,"method":m,"params":p}))
+            .collect(),
+    );
+    let resp: Value = client.post(url).json(&body).send().await?.json().await?;
+    let arr = resp.as_array().context("batch reply not an array")?;
+    let mut out = vec![Value::Null; arr.len()];
+    for item in arr {
+        let id = item["id"].as_u64().unwrap_or(0) as usize;
+        if id < out.len() {
+            out[id] = item["result"].clone();
+        }
+    }
+    Ok(out)
+}
+
+fn hexu(v: &Value) -> u128 {
+    v.as_str().and_then(|s| u128::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0)
+}
+
+/// eth_getLogs with adaptive chunk halving: upstreams cap ranges unevenly, and dense windows
+/// get misreported as range-too-large. Halve on any error, give up only below 200 blocks.
+async fn scan_logs(
+    client: &reqwest::Client,
+    url: &str,
+    filter_base: Value,
+    from: u64,
+    to: u64,
+) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut b = from;
+    let mut width: u64 = 10_000;
+    while b < to {
+        let end = std::cmp::min(b + width, to);
+        let mut f = filter_base.clone();
+        f["fromBlock"] = json!(format!("0x{:x}", b));
+        f["toBlock"] = json!(format!("0x{:x}", end));
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[f]});
+        let resp: Value = client.post(url).json(&body).send().await?.json().await?;
+        if resp.get("error").is_some() {
+            if width > 200 {
+                width = std::cmp::max(200, width / 4);
+                continue;
+            }
+            eprintln!("warn: giving up on chunk {}-{}", b, end);
+            b = end;
+            width = 10_000;
+            continue;
+        }
+        if let Some(logs) = resp["result"].as_array() {
+            out.extend(logs.iter().cloned());
+        }
+        b = end;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    Ok(out)
+}
+
+fn word(v: &str, i: usize) -> u128 {
+    let hex = v.trim_start_matches("0x");
+    let start = i * 64;
+    if hex.len() < start + 64 {
+        return 0;
+    }
+    u128::from_str_radix(&hex[start..start + 64], 16).unwrap_or(0)
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?;
+    let url = args.rpc.clone();
+
+    let head = hexu(&rpc(&client, &url, "eth_blockNumber", json!([])).await?);
+    let start = head.saturating_sub(args.lookback_blocks);
+    eprintln!("scanning Borrow(USDC) events: blocks {}..{} ({} days)", start, head, args.lookback_blocks / 7200);
+
+    // 1. scan borrow events. the indexed reserve topic is the 32-byte padded asset.
+    let usdc_topic = format!("0x{}", pad32_addr(USDC));
+    let filter = json!({
+        "address": AAVE_POOL,
+        "topics": [BORROW_TOPIC, usdc_topic],
+    });
+    let logs = scan_logs(&client, &url, filter, start, head).await?;
+    eprintln!("borrow events: {}", logs.len());
+
+    // 2. dedupe position owners (onBehalfOf, topic2), track the largest single borrow
+    let mut max_borrow: HashMap<String, u128> = HashMap::new();
+    for l in &logs {
+        let topics = l["topics"].as_array().cloned().unwrap_or_default();
+        if topics.len() < 3 {
+            continue;
+        }
+        let owner = format!("0x{}", &topics[2].as_str().unwrap_or("")[26..]);
+        let data = l["data"].as_str().unwrap_or("0x");
+        let amount = word(data, 1); // (user, amount, rateMode, borrowRate): amount is word 1
+        let e = max_borrow.entry(owner).or_insert(0);
+        if amount > *e {
+            *e = amount;
+        }
+    }
+    let min_borrow = (args.min_borrow_usd as u128) * 1_000_000; // USDC 6dp
+    let candidates: Vec<String> = max_borrow
+        .iter()
+        .filter(|(_, &amt)| amt >= min_borrow)
+        .map(|(o, _)| o.clone())
+        .collect();
+    eprintln!("distinct borrowers: {}, above ${} prefilter: {}", max_borrow.len(), args.min_borrow_usd, candidates.len());
+
+    // 3. evaluate candidates live: account data, debt balance, collateral balance
+    let mut rows: Vec<(String, u128, u128, u128)> = Vec::new(); // (owner, debtUnits, aWethUnits, hfScaled)
+    for chunk in candidates.chunks(40) {
+        let mut calls = Vec::new();
+        for owner in chunk {
+            calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
+            calls.push(("eth_call".to_string(), json!([{"to": VARIABLE_DEBT_USDC, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+            calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+        }
+        let res = rpc_batch(&client, &url, calls).await?;
+        for (i, owner) in chunk.iter().enumerate() {
+            let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
+            let debt = res.get(i * 3 + 1).cloned().unwrap_or(Value::Null);
+            let coll = res.get(i * 3 + 2).cloned().unwrap_or(Value::Null);
+            let acct_s = acct.as_str().unwrap_or("0x");
+            if acct_s.len() < 2 + 64 * 6 {
+                continue; // no position / call failed
+            }
+            let hf = word(acct_s, 5);
+            let debt_units = debt.as_str().map(word0).unwrap_or(0);
+            let coll_units = coll.as_str().map(word0).unwrap_or(0);
+            rows.push((owner.clone(), debt_units, coll_units, hf));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    eprintln!("evaluated {} positions", rows.len());
+
+    // 4. prices for the collateral-coverage check
+    let weth_price = rpc(&client, &url, "eth_call", json!([{"to": AAVE_ORACLE, "data": encode_call(SEL_GET_ASSET_PRICE, WETH)}, "latest"]))
+        .await
+        .map(|v| v.as_str().map(word0).unwrap_or(0))
+        .unwrap_or(0);
+    eprintln!("weth oracle price (8dp): {}", weth_price);
+
+    // 5. filter and rank
+    let min_debt = (args.min_debt_usd as u128) * 1_000_000;
+    let max_hf_scaled = (args.max_health_factor * 1e18) as u128;
+    let mut ranked: Vec<(String, u128, u128, u128, u128)> = rows
+        .into_iter()
+        .filter(|(_, debt, coll, hf)| {
+            if *debt < min_debt || *hf >= max_hf_scaled || *hf == 0 {
+                return false;
+            }
+            // collateral coverage: aWETH usd value >= 55% of debt usd (half-close seizure plus slack)
+            // aWETH 18dp, weth price 8dp usd, debt 6dp ~usd. compare in units of 1e8-usd scaled.
+            let coll_usd8 = coll.saturating_mul(weth_price) / 1_000_000_000_000_000_000u128; // 8dp usd
+            let debt_usd8 = debt.saturating_mul(100); // 6dp->8dp ~usd
+            coll_usd8 * 100 >= debt_usd8 * 55
+        })
+        .map(|(o, d, c, h)| {
+            let coll_usd8 = c.saturating_mul(weth_price) / 1_000_000_000_000_000_000u128;
+            (o, d, c, h, coll_usd8)
+        })
+        .collect();
+    ranked.sort_by_key(|(_, d, _, _, _)| std::cmp::Reverse(*d));
+    ranked.truncate(args.max_users);
+    eprintln!("positions passing filters: {}, written: {}", ranked.len(), ranked.len().min(args.max_users));
+
+    // 6. write the watch set
+    let mut out = String::new();
+    out.push_str("# curated by bex-curate — chain-verified positions, largest debt first.\n");
+    out.push_str(&format!("# scan: blocks {}..{} ({}d lookback) at head {}\n", start, head, args.lookback_blocks / 7200, head));
+    out.push_str("# columns in comments: debt USDC, aWETH balance ETH, health factor\n\n");
+    out.push_str("pool = \"0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640\"\n");
+    out.push_str("debt_asset = \"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\"   # USDC\n");
+    out.push_str("zero_for_one = false   # token0 = USDC: the debt asset is the output leg, token1 -> token0\n");
+    out.push_str("debt_decimals = 6\n");
+    out.push_str("bonus_bps = 500          # WETH liquidation bonus on Aave V3 mainnet\n");
+    out.push_str("conversion_bps = 150     # slippage allowance over oracle-value conversion incl. the pool fee\n");
+    out.push_str("execute_gas = \"1800000\"  # modelled batch cost at the configured batch size\n\n");
+    out.push_str("users = [\n");
+    for (owner, debt, coll, hf, _) in &ranked {
+        let checksum = checksum_addr(owner);
+        out.push_str(&format!(
+            "  \"{}\", # debt ${:.0} aWETH {:.3} HF {:.3}\n",
+            checksum,
+            *debt as f64 / 1e6,
+            *coll as f64 / 1e18,
+            *hf as f64 / 1e18
+        ));
+    }
+    out.push_str("]\n");
+    std::fs::write(&args.out, &out).with_context(|| format!("write {}", args.out))?;
+    eprintln!("wrote {} positions to {}", ranked.len(), args.out);
+    print!("{}", out);
+    Ok(())
+}
+
+fn word0(s: &str) -> u128 {
+    word(s, 0)
+}
+
+
+/// eip-55 checksum, keccak via alloy
+fn checksum_addr(addr: &str) -> String {
+    use alloy::primitives::Address;
+    addr.parse::<Address>().map(|a| a.to_checksum(None)).unwrap_or_else(|_| addr.to_string())
+}
