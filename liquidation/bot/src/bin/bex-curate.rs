@@ -268,51 +268,85 @@ async fn main() -> Result<()> {
     let n_chunks = chunks.len();
     let eval_client = client.clone();
     let eval_url = url.clone();
-    let results: Vec<Vec<(String, u128, u128, u128)>> = futures::stream::iter(chunks.into_iter().enumerate())
-        .map(|(ci, chunk)| {
-            let client = eval_client.clone();
-            let url = eval_url.clone();
-            async move {
-                let mut calls = Vec::new();
-                for owner in &chunk {
-                    calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
-                    calls.push(("eth_call".to_string(), json!([{"to": VARIABLE_DEBT_USDC, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
-                    calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
-                }
-                let mut out = Vec::new();
-                let mut batch_res = rpc_batch(&client, &url, calls.clone()).await;
-                if batch_res.is_err() {
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    batch_res = rpc_batch(&client, &url, calls).await;
-                }
-                match batch_res {
-                    Ok(res) => {
-                        for (i, owner) in chunk.iter().enumerate() {
-                            let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
-                            let debt = res.get(i * 3 + 1).cloned().unwrap_or(Value::Null);
-                            let coll = res.get(i * 3 + 2).cloned().unwrap_or(Value::Null);
-                            let acct_s = acct.as_str().unwrap_or("0x");
-                            if acct_s.len() < 2 + 64 * 6 {
-                                continue;
-                            }
-                            let hf = word(acct_s, 5);
-                            let debt_units = debt.as_str().map(word0).unwrap_or(0);
-                            let coll_units = coll.as_str().map(word0).unwrap_or(0);
-                            out.push((owner.clone(), debt_units, coll_units, hf));
+    // correctness over speed: chunks that fail go into a retry sweep, sequential with
+    // backoff, up to 4 sweeps. parallel batch failures were silently dropping ~10% of
+    // candidates under upstream throttling — including top-of-book whales.
+    async fn eval_chunk(client: &reqwest::Client, url: &str, chunk: &[String]) -> Result<Vec<(String, u128, u128, u128)>> {
+        let mut calls = Vec::new();
+        for owner in chunk {
+            calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
+            calls.push(("eth_call".to_string(), json!([{"to": VARIABLE_DEBT_USDC, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+            calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
+        }
+        let res = rpc_batch(client, url, calls).await?;
+        let mut out = Vec::new();
+        for (i, owner) in chunk.iter().enumerate() {
+            let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
+            let debt = res.get(i * 3 + 1).cloned().unwrap_or(Value::Null);
+            let coll = res.get(i * 3 + 2).cloned().unwrap_or(Value::Null);
+            let acct_s = acct.as_str().unwrap_or("0x");
+            if acct_s.len() < 2 + 64 * 6 {
+                continue;
+            }
+            let hf = word(acct_s, 5);
+            let debt_units = debt.as_str().map(word0).unwrap_or(0);
+            let coll_units = coll.as_str().map(word0).unwrap_or(0);
+            out.push((owner.clone(), debt_units, coll_units, hf));
+        }
+        Ok(out)
+    }
+
+    let mut pending: Vec<(usize, Vec<String>)> = chunks.into_iter().enumerate().collect();
+    let mut rows: Vec<(String, u128, u128, u128)> = Vec::new();
+    for sweep in 0..4u32 {
+        if pending.is_empty() {
+            break;
+        }
+        let concurrency = if sweep == 0 { 3 } else { 1 };
+        let todo = std::mem::take(&mut pending);
+        let results: Vec<(usize, Result<Vec<(String, u128, u128, u128)>, (Vec<String>, anyhow::Error)>)> =
+            futures::stream::iter(todo.into_iter())
+                .map(|(ci, chunk)| {
+                    let client = eval_client.clone();
+                    let url = eval_url.clone();
+                    async move {
+                        if sweep > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(900 * sweep as u64)).await;
+                        }
+                        match eval_chunk(&client, &url, &chunk).await {
+                            Ok(out) => (ci, Ok(out)),
+                            Err(e) => (ci, Err((chunk, e))),
                         }
                     }
-                    Err(e) => eprintln!("warn: eval batch {} failed: {}", ci, e),
+                })
+                .buffer_unordered(concurrency)
+                .collect()
+                .await;
+        let mut failed = 0usize;
+        for (ci, r) in results {
+            match r {
+                Ok(out) => rows.extend(out),
+                Err((chunk, e)) => {
+                    failed += 1;
+                    if sweep == 3 {
+                        eprintln!("warn: eval batch {} dropped after 4 sweeps: {}", ci, e);
+                    }
+                    pending.push((ci, chunk));
                 }
-                if ci % 10 == 0 {
-                    eprintln!("  eval progress: batch {} of {}", ci, n_chunks);
-                }
-                out
             }
-        })
-        .buffer_unordered(4)
-        .collect()
-        .await;
-    let mut rows: Vec<(String, u128, u128, u128)> = results.into_iter().flatten().collect();
+        }
+        eprintln!("  eval sweep {}: {} batches failed, {} positions so far", sweep, failed, rows.len());
+        if sweep == 3 && !pending.is_empty() {
+            // last sweep keeps the remainder visible in the count below
+        }
+        if failed > 0 && sweep < 3 {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+    }
+    if !pending.is_empty() {
+        eprintln!("warn: {} batches never evaluated - output is a lower bound", pending.len());
+    }
+    let mut rows = rows;
     rows.sort();
     rows.dedup();
     eprintln!("evaluated {} positions", rows.len());
