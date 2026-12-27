@@ -360,10 +360,22 @@ async fn main() -> Result<()> {
     if !pending.is_empty() {
         eprintln!("warn: {} batches never evaluated - output is a lower bound", pending.len());
     }
-    let mut rows = rows;
     rows.sort();
     rows.dedup();
     eprintln!("evaluated {} positions", rows.len());
+
+    // persist every evaluated row beside the cache: size/HF distribution analysis,
+    // EV-weighted reranking experiments, and drift measurement should never need re-evaluation
+    let rows_path = format!("{}.rows.jsonl", args.out);
+    let mut rows_dump = String::new();
+    for (owner, debt, coll, hf) in &rows {
+        rows_dump.push_str(&format!(
+            "{}
+",
+            json!({"owner": owner, "debt_units": debt.to_string(), "coll_units": coll.to_string(), "hf": hf.to_string()})
+        ));
+    }
+    std::fs::write(&rows_path, rows_dump).with_context(|| format!("write {}", rows_path))?;
 
     // 4. prices for the collateral-coverage check. a failure here must abort: writing a set
     // priced at zero silently filters out every position, which is how empty watchsets happen.
