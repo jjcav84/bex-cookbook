@@ -84,8 +84,28 @@ async fn main() -> Result<()> {
         "fromBlock": format!("0x{:x}", from),
         "toBlock": format!("0x{:x}", to),
     });
-    let logs = rpc(&client, &args.rpc, "eth_getLogs", json!([filter])).await?;
-    let logs = logs.as_array().cloned().unwrap_or_default();
+    // chunked scanning: upstreams hard-cap range width regardless of filter sparseness
+    let mut logs: Vec<Value> = Vec::new();
+    let mut b = from;
+    while b < to {
+        let end = std::cmp::min(b + 10_000, to);
+        let mut f = filter.clone();
+        f["fromBlock"] = json!(format!("0x{:x}", b));
+        f["toBlock"] = json!(format!("0x{:x}", end));
+        match rpc(&client, &args.rpc, "eth_getLogs", json!([f])).await {
+            Ok(v) => {
+                if let Some(arr) = v.as_array() {
+                    logs.extend(arr.iter().cloned());
+                }
+                b = end;
+            }
+            Err(e) => {
+                eprintln!("warn: chunk {}-{} failed: {}", b, end, e);
+                b = end;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
 
     let mut ledger_lines = String::new();
     for l in &logs {
