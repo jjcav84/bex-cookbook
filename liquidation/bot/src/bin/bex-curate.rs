@@ -328,11 +328,18 @@ async fn main() -> Result<()> {
             if *debt < min_debt || *hf >= max_hf_scaled || *hf == 0 {
                 return false;
             }
-            // collateral coverage: aWETH usd value >= 55% of debt usd (half-close seizure plus slack)
-            // aWETH 18dp, weth price 8dp usd, debt 6dp ~usd. compare in units of 1e8-usd scaled.
+            // collateral coverage, crash-aware: seizure happens at the crashed price, not the
+            // current one. half-close repay debt/2, seize x1.05 at crash price: the position needs
+            // aWETH >= (debt/2)*1.05/crash_price in eth terms. expressed in uncrashed usd:
+            //   coll_usd * 100 >= debt_usd * 52.5 * (uncrashed/crash)
+            // the design crash is 40% off (the replay shim default), ratio ~1.67 floor at any
+            // print; using the live price keeps the filter honest as the market moves.
             let coll_usd8 = coll.saturating_mul(weth_price) / 1_000_000_000_000_000_000u128; // 8dp usd
             let debt_usd8 = debt.saturating_mul(100); // 6dp->8dp ~usd
-            coll_usd8 * 100 >= debt_usd8 * 55
+            // half-close seizure at a 40%-off crash: coll >= debt * 0.5 * 1.05 / 0.6 = debt * 0.875.
+            // positions failing this cannot execute even a half close in the design cascade;
+            // positions passing it may still revert on deep full-close - free, and rarer.
+            coll_usd8 * 1000 >= debt_usd8 * 875
         })
         .map(|(o, d, c, h)| {
             let coll_usd8 = c.saturating_mul(weth_price) / 1_000_000_000_000_000_000u128;
