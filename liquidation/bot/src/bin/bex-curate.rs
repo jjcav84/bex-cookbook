@@ -112,6 +112,8 @@ async fn scan_logs(
     let mut width: u64 = 10_000;
     let mut retries: u64 = 0;
     let mut holes: u64 = 0;
+    let mut successes: u64 = 0;
+    let mut chunks: u64 = 0;
     while b < to {
         let end = std::cmp::min(b + width, to);
         let mut f = filter_base.clone();
@@ -120,6 +122,7 @@ async fn scan_logs(
         let body = json!({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[f]});
         let resp: Value = client.post(url).json(&body).send().await?.json().await?;
         if resp.get("error").is_some() {
+            successes = 0;
             retries += 1;
             if retries <= 3 {
                 tokio::time::sleep(std::time::Duration::from_millis(700 * retries as u64)).await;
@@ -138,8 +141,17 @@ async fn scan_logs(
             continue;
         }
         retries = 0;
+        successes += 1;
+        if successes >= 3 && width < 10_000 {
+            width = std::cmp::min(10_000, width * 2);
+            successes = 0;
+        }
         if let Some(logs) = resp["result"].as_array() {
             out.extend(logs.iter().cloned());
+        }
+        chunks += 1;
+        if chunks % 25 == 0 {
+            eprintln!("  scan progress: block {} of {} ({} events, width {})", b, to, out.len(), width);
         }
         b = end;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
