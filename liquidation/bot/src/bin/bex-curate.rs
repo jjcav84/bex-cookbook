@@ -110,6 +110,8 @@ async fn scan_logs(
     let mut out = Vec::new();
     let mut b = from;
     let mut width: u64 = 10_000;
+    let mut retries: u64 = 0;
+    let mut holes: u64 = 0;
     while b < to {
         let end = std::cmp::min(b + width, to);
         let mut f = filter_base.clone();
@@ -118,20 +120,32 @@ async fn scan_logs(
         let body = json!({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[f]});
         let resp: Value = client.post(url).json(&body).send().await?.json().await?;
         if resp.get("error").is_some() {
+            retries += 1;
+            if retries <= 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(700 * retries as u64)).await;
+                continue;
+            }
             if width > 200 {
                 width = std::cmp::max(200, width / 4);
+                retries = 0;
                 continue;
             }
             eprintln!("warn: giving up on chunk {}-{}", b, end);
+            retries = 0;
+            holes += 1;
             b = end;
             width = 10_000;
             continue;
         }
+        retries = 0;
         if let Some(logs) = resp["result"].as_array() {
             out.extend(logs.iter().cloned());
         }
         b = end;
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    if holes > 0 {
+        eprintln!("warn: scan completed with {} hole chunks", holes);
     }
     Ok(out)
 }
