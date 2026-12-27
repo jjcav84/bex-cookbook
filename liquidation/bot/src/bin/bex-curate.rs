@@ -91,12 +91,26 @@ async fn rpc_batch(client: &reqwest::Client, url: &str, calls: Vec<(String, Valu
     let arr = resp
         .as_array()
         .with_context(|| format!("batch reply not an array: {}", &resp.to_string()[..resp.to_string().len().min(200)]))?;
-    let mut out = vec![Value::Null; arr.len()];
+    let expected = calls.len();
+    let mut out = vec![Value::Null; expected];
+    let mut present = 0usize;
     for item in arr {
         let id = item["id"].as_u64().unwrap_or(0) as usize;
         if id < out.len() {
-            out[id] = item["result"].clone();
+            if item.get("error").is_some() {
+                anyhow::bail!("batch item {} errored: {}", id, &item["error"].to_string()[..item["error"].to_string().len().min(120)]);
+            }
+            if item.get("result").is_some() {
+                out[id] = item["result"].clone();
+                present += 1;
+            }
         }
+    }
+    // a batch that drops individual items silently corrupts curation: the un-evaluated
+    // positions vanish without a trace. treat any incompleteness as batch failure so the
+    // retry sweep sees it.
+    if arr.len() != expected || present != expected {
+        anyhow::bail!("batch incomplete: {} items, {} results of {} expected", arr.len(), present, expected);
     }
     Ok(out)
 }
