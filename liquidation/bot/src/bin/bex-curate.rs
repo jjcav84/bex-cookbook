@@ -57,6 +57,38 @@ struct Args {
     /// reuse the cached candidate list next to the output file instead of rescanning
     #[arg(long, default_value_t = false)]
     use_cache: bool,
+    /// incremental scan: scan only blocks since the cache was written, union into it.
+    /// positions never leave the candidate set by aging — evaluation reads live state —
+    /// so the delta scan is exactly the new blood. reorg overlap: 100 blocks, deduped.
+    #[arg(long, default_value_t = false)]
+    incremental: bool,
+    /// ranking: "ev" (proximity x executable size) or "size" (largest debt first)
+    #[arg(long, default_value = "ev")]
+    rank: String,
+    /// ev ranking: debt above this counts as this. executability is capped by flash
+    /// capacity and conversion impact — nothing above ~$425k half-close has ever been
+    /// demonstrated through this recipe, so $5M is already generous jackpot accounting.
+    #[arg(long, default_value_t = 5_000_000)]
+    ev_debt_cap_usd: u64,
+}
+
+/// cache format is {"scanned_to": N, "candidates": [...]}; the legacy bare array
+/// (pre-incremental) parses too, with scanned_to absent.
+fn cache_candidates(v: &Value) -> Option<Vec<String>> {
+    if let Some(arr) = v.as_array() {
+        return serde_json::from_value(Value::Array(arr.clone())).ok();
+    }
+    v["candidates"].as_array().and_then(|a| serde_json::from_value(Value::Array(a.clone())).ok())
+}
+
+/// legacy caches have no scanned_to: estimate the scan-end block from file mtime.
+/// margin of 3000 blocks (~10h) overlaps generously; the union dedupes.
+fn estimate_scan_end(path: &str, head: u64) -> Option<u64> {
+    let md = std::fs::metadata(path).ok()?;
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let age_blocks = (now.saturating_sub(mtime)) / 12;
+    Some(head.saturating_sub(age_blocks).saturating_sub(3000))
 }
 
 fn pad32_addr(addr: &str) -> String {
@@ -209,13 +241,37 @@ async fn main() -> Result<()> {
         "topics": [BORROW_TOPIC, usdc_topic],
     });
     let cache_path = format!("{}.candidates.json", args.out);
-    let candidates: Vec<String> = if args.use_cache {
+    let candidates: Vec<String> = if args.use_cache && !args.incremental {
         let s = std::fs::read_to_string(&cache_path).with_context(|| format!("read {}", cache_path))?;
-        let v: Vec<String> = serde_json::from_str(&s).context("parse candidates cache")?;
-        eprintln!("loaded {} candidates from cache {}", v.len(), cache_path);
-        v
+        let v: Value = serde_json::from_str(&s).context("parse candidates cache")?;
+        let c = cache_candidates(&v).context("cache format")?;
+        eprintln!("loaded {} candidates from cache {}", c.len(), cache_path);
+        c
     } else {
-        let logs = scan_logs(&client, &url, filter, start, head).await?;
+        // incremental: the candidate set is append-only by nature (evaluation reads live
+        // state, so stale entries cost eval time and nothing else), which means a delta
+        // scan plus union is exactly correct. legacy bare-array caches migrate with the
+        // scan-end block estimated from file mtime, generous margin.
+        let mut scanned_from = start;
+        let mut prior: Vec<String> = Vec::new();
+        if args.incremental {
+            if let Ok(s) = std::fs::read_to_string(&cache_path) {
+                if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                    if let Some(c) = cache_candidates(&v) {
+                        let scanned_to = v["scanned_to"].as_u64().or_else(|| estimate_scan_end(&cache_path, head));
+                        if let Some(st) = scanned_to {
+                            scanned_from = st.saturating_sub(100).max(start);
+                            prior = c;
+                            eprintln!("incremental: {} cached candidates, scanning delta {}..{}", prior.len(), scanned_from, head);
+                        }
+                    }
+                }
+            }
+            if prior.is_empty() {
+                eprintln!("incremental requested but no usable cache - full scan");
+            }
+        }
+        let logs = scan_logs(&client, &url, filter.clone(), scanned_from, head).await?;
         eprintln!("borrow events: {}", logs.len());
 
         // 2. dedupe position owners (onBehalfOf, topic2), track the largest single borrow
@@ -249,7 +305,7 @@ async fn main() -> Result<()> {
             "address": AAVE_POOL,
             "topics": [SUPPLY_TOPIC, weth_topic],
         });
-        let slogs = scan_logs(&client, &url, sfilter, start, head).await?;
+        let slogs = scan_logs(&client, &url, sfilter, scanned_from, head).await?;
         let min_supply_wei: u128 = 2_000_000_000_000_000_000; // 2 WETH
         let mut supply_owners = std::collections::HashSet::new();
         for l in &slogs {
@@ -262,16 +318,16 @@ async fn main() -> Result<()> {
                 supply_owners.insert(format!("0x{}", &topics[2].as_str().unwrap_or("")[26..]));
             }
         }
-        let mut union: Vec<String> = c.clone();
-        let mut added = 0usize;
-        for o in supply_owners {
-            if !c.contains(&o) {
-                union.push(o);
-                added += 1;
-            }
+        let mut union: std::collections::HashSet<String> = prior.into_iter().collect();
+        let pre_union = union.len();
+        for o in c.iter().chain(supply_owners.iter()) {
+            union.insert(o.clone());
         }
-        eprintln!("supply events: {}, whale-scale suppliers added beyond borrowers: {}", slogs.len(), added);
-        std::fs::write(&cache_path, serde_json::to_string(&union)?).with_context(|| format!("write {}", cache_path))?;
+        eprintln!("supply events: {}, candidate union {} -> {}", slogs.len(), pre_union, union.len());
+        let mut union: Vec<String> = union.into_iter().collect();
+        union.sort();
+        std::fs::write(&cache_path, serde_json::to_string(&json!({"scanned_to": head, "candidates": union}))?)
+            .with_context(|| format!("write {}", cache_path))?;
         union
     };
 
@@ -377,6 +433,31 @@ async fn main() -> Result<()> {
     }
     std::fs::write(&rows_path, rows_dump).with_context(|| format!("write {}", rows_path))?;
 
+    // 3b. prune dead candidates out of the cache: zero debt and zero collateral is no
+    // position at all, and re-entry is guaranteed by the event scan if they ever act again.
+    // rows cover only successful evaluations — candidates absent from rows stay.
+    if !args.use_cache {
+        if let Ok(s) = std::fs::read_to_string(&cache_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                if let Some(cached) = cache_candidates(&v) {
+                    let empty: std::collections::HashSet<&String> = rows
+                        .iter()
+                        .filter(|(_, d, c, _)| *d == 0 && *c == 0)
+                        .map(|(o, _, _, _)| o)
+                        .collect();
+                    let kept: Vec<String> = cached.into_iter().filter(|o| !empty.contains(o)).collect();
+                    let pruned = rows.iter().filter(|(_, d, c, _)| *d == 0 && *c == 0).count();
+                    let scanned_to = v["scanned_to"].as_u64().unwrap_or(head);
+                    if let Ok(js) = serde_json::to_string(&json!({"scanned_to": scanned_to, "candidates": kept})) {
+                        if std::fs::write(&cache_path, js).is_ok() {
+                            eprintln!("cache pruned: {} empty positions removed", pruned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 4. prices for the collateral-coverage check. a failure here must abort: writing a set
     // priced at zero silently filters out every position, which is how empty watchsets happen.
     let mut weth_price = 0u128;
@@ -424,13 +505,34 @@ async fn main() -> Result<()> {
             (o, d, c, h, coll_usd8)
         })
         .collect();
-    ranked.sort_by_key(|(_, d, _, _, _)| std::cmp::Reverse(*d));
+    // ranking. size: largest debt first — the original frame, which confuses the size of
+    // the check with the probability of cashing it. ev: min(debt, cap) * (1 - 1/hf)^-2 —
+    // executability-capped size weighted by crash-frequency proximity. positions at or
+    // below hf 1.0 are liquidatable right now: infinite score, they sort first.
+    if args.rank == "size" {
+        ranked.sort_by_key(|(_, d, _, _, _)| std::cmp::Reverse(*d));
+    } else {
+        let cap = (args.ev_debt_cap_usd as u128) * 1_000_000;
+        let score = |debt: u128, hf: u128| -> f64 {
+            let d_units = debt.min(cap) as f64;
+            let h = hf as f64 / 1e18;
+            let prox = 1.0 - 1.0 / h;
+            if prox <= 0.0 {
+                return f64::INFINITY;
+            }
+            d_units / (prox * prox)
+        };
+        ranked.sort_by(|a, b| {
+            score(b.1, b.3).partial_cmp(&score(a.1, a.3)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    let passing = ranked.len();
     ranked.truncate(args.max_users);
-    eprintln!("positions passing filters: {}, written: {}", ranked.len(), ranked.len().min(args.max_users));
+    eprintln!("positions passing filters: {}, written: {} (rank {})", passing, ranked.len().min(args.max_users), args.rank);
 
     // 6. write the watch set
     let mut out = String::new();
-    out.push_str("# curated by bex-curate — chain-verified positions, largest debt first.\n");
+    out.push_str(&format!("# curated by bex-curate — chain-verified positions, rank {}.\n", args.rank));
     out.push_str(&format!("# scan: blocks {}..{} ({}d lookback) at head {}\n", start, head, args.lookback_blocks / 7200, head));
     out.push_str("# columns in comments: debt USDC, aWETH balance ETH, health factor\n\n");
     out.push_str("pool = \"0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640\"\n");
