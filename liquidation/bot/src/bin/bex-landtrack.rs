@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
             entry["profitWei"], entry["paidToCoinbaseWei"]
         );
         ledger_lines.push_str(&line);
-        ledger_lines.push(n);
+        ledger_lines.push('\n')
     }
     if !ledger_lines.is_empty() {
         use std::io::Write;
