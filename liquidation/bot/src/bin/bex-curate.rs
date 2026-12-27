@@ -22,8 +22,10 @@ const VARIABLE_DEBT_USDC: &str = "0x72e95b8931767c79ba4eee721354d6e99a61d004";
 const A_WETH: &str = "0x4d5f47fa6a74757f35c14fd3a6ef8e3c9bc514e8";
 
 // event Borrow(address indexed reserve, address user, address indexed onBehalfOf, uint256 amount,
-//   uint256 interestRateMode, uint256 borrowRate, uint16 indexed referralCode)
+//   uint8 interestRateMode, uint256 borrowRate, uint16 indexed referralCode)  — uint8 verified empirically
 const BORROW_TOPIC: &str = "0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0";
+// event Supply(address indexed reserve, address user, address indexed onBehalfOf, uint256 amount, uint16 indexed referralCode)
+const SUPPLY_TOPIC: &str = "0x2b627736bca15cd5381dcf80b0bf11fd197d01a037c52b927a881a10fb73ba61";
 const SEL_GET_USER_ACCOUNT_DATA: &str = "0xbf92857c";
 const SEL_GET_ASSET_PRICE: &str = "0xb3596f07";
 const SEL_BALANCE_OF: &str = "0x70a08231";
@@ -224,8 +226,39 @@ async fn main() -> Result<()> {
             .map(|(o, _)| o.clone())
             .collect();
         eprintln!("distinct borrowers: {}, above ${} prefilter: {}", max_borrow.len(), args.min_borrow_usd, c.len());
-        std::fs::write(&cache_path, serde_json::to_string(&c)?).with_context(|| format!("write {}", cache_path))?;
-        c
+
+        // 2b. discovery union: Supply(WETH) catches positions whose borrows predate the window —
+        // dormant-but-collateralized positions are invisible to a borrow-only scan. supplies are
+        // included whenever the single-event amount is whale-scale; evaluation gates by live debt.
+        let weth_topic = format!("0x{}", pad32_addr(WETH));
+        let sfilter = json!({
+            "address": AAVE_POOL,
+            "topics": [SUPPLY_TOPIC, weth_topic],
+        });
+        let slogs = scan_logs(&client, &url, sfilter, start, head).await?;
+        let min_supply_wei: u128 = 2_000_000_000_000_000_000; // 2 WETH
+        let mut supply_owners = std::collections::HashSet::new();
+        for l in &slogs {
+            let topics = l["topics"].as_array().cloned().unwrap_or_default();
+            if topics.len() < 3 {
+                continue;
+            }
+            let amount = word(l["data"].as_str().unwrap_or("0x"), 1);
+            if amount >= min_supply_wei {
+                supply_owners.insert(format!("0x{}", &topics[2].as_str().unwrap_or("")[26..]));
+            }
+        }
+        let mut union: Vec<String> = c.clone();
+        let mut added = 0usize;
+        for o in supply_owners {
+            if !c.contains(&o) {
+                union.push(o);
+                added += 1;
+            }
+        }
+        eprintln!("supply events: {}, whale-scale suppliers added beyond borrowers: {}", slogs.len(), added);
+        std::fs::write(&cache_path, serde_json::to_string(&union)?).with_context(|| format!("write {}", cache_path))?;
+        union
     };
 
     // 3. evaluate candidates live: account data, debt balance, collateral balance
