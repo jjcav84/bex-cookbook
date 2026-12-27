@@ -93,6 +93,7 @@ pub fn solve_calldata(
             minProfitWei: min_profit,
             weiPerGas: U256::ZERO,
             executeGas: ws.execute_gas,
+            maxCoverAmount: ws.max_cover,
             builderShareBps: share,
             recipient,
             tag,

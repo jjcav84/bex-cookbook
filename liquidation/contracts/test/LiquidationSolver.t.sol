@@ -32,6 +32,7 @@ contract LiquidationSolverTest is ForkTest {
             minProfitWei: 0.001 ether,
             weiPerGas: 0,
             executeGas: 2_500_000,
+            maxCoverAmount: type(uint256).max, // uncapped in the base harness; cap tests override
             builderShareBps: 8_500,
             recipient: address(0xB0B),
             tag: bytes32("solver-test")
@@ -100,5 +101,42 @@ contract LiquidationSolverTest is ForkTest {
         LiqPlan memory plan = solver.solve(_params(users));
         uint256 debt = IDebtToken(USDC_VARIABLE_DEBT).balanceOf(user1);
         assertEq(plan.positions[0].debtToCover, (debt + 1) / 2, "half close in the mild band");
+    }
+
+    function testCoverCapBinds() public {
+        _borrowMax(user1, 100 ether);
+        _crashOracle(1, 2);
+        address[] memory users = new address[](1);
+        users[0] = user1;
+        LiquidationSolver.SolveParams memory params = _params(users);
+        uint256 debt = IDebtToken(USDC_VARIABLE_DEBT).balanceOf(user1);
+        uint256 cap = debt / 4;
+        params.maxCoverAmount = cap;
+        LiqPlan memory plan = solver.solve(params);
+        assertEq(plan.positions[0].debtToCover, cap, "cover is the cap, not the close factor");
+        assertEq(plan.debtAmount, cap, "batch total is the capped cover");
+    }
+
+    function testCoverCapAboveCloseFactorIsInert() public {
+        _borrowMax(user1, 100 ether);
+        _crashOracle(1, 2);
+        address[] memory users = new address[](1);
+        users[0] = user1;
+        LiquidationSolver.SolveParams memory params = _params(users);
+        uint256 debt = IDebtToken(USDC_VARIABLE_DEBT).balanceOf(user1);
+        params.maxCoverAmount = debt * 2; // never binds
+        LiqPlan memory plan = solver.solve(params);
+        assertTrue(plan.positions[0].debtToCover < debt * 2, "uncapped outcome unchanged");
+    }
+
+    function testZeroCoverCapYieldsNoBatch() public {
+        _borrowMax(user1, 100 ether);
+        _crashOracle(1, 2);
+        address[] memory users = new address[](1);
+        users[0] = user1;
+        LiquidationSolver.SolveParams memory params = _params(users);
+        params.maxCoverAmount = 0;
+        vm.expectRevert(NoProfit.selector);
+        solver.solve(params);
     }
 }

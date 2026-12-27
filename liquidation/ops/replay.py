@@ -70,13 +70,13 @@ def rpc(method, params):
     r = requests.post(RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
     return r.json().get("result")
 
-SOLVE_SIG = "solve((address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint16,address,bytes32))"
+SOLVE_SIG = "solve((address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint256,uint16,address,bytes32))"
 EXEC_SIG = "execute((address,address,bool,uint256,uint160,(address,uint256)[],uint256,uint256,address,bytes32))"
 
 def compute_calldata(users):
     tag = b"\x00" * 12 + bytes.fromhex(signer[2:])
-    params = (users, USDC_WETH_POOL, USDC, False, 6, 500, 150, 0, 2_000_000_000_000_000, 0, 1_800_000, 5000, signer, tag)
-    enc = encode(["(address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint16,address,bytes32)"], [params])
+    params = (users, USDC_WETH_POOL, USDC, False, 6, 500, 150, 0, 2_000_000_000_000_000, 0, 1_800_000, 500_000_000_000, 5000, signer, tag)
+    enc = encode(["(address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint256,uint16,address,bytes32)"], [params])
     return "0x" + (keccak(text=SOLVE_SIG)[:4] + enc).hex()
 
 def build_request(users, with_crash, target):

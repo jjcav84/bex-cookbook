@@ -63,6 +63,7 @@ contract CascadeSimulationTest is ForkTest {
             minProfitWei: 0.001 ether,
             weiPerGas: 0,
             executeGas: 2_500_000,
+            maxCoverAmount: type(uint256).max, // cascade harness tests mechanics, not sizing
             builderShareBps: 8_500,
             recipient: recipient,
             tag: bytes32("cascade-sim")

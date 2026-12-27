@@ -32,6 +32,7 @@ sol! {
         uint256 minProfitWei;
         uint256 weiPerGas;
         uint256 executeGas;
+        uint256 maxCoverAmount;
         uint16 builderShareBps;
         address recipient;
         bytes32 tag;

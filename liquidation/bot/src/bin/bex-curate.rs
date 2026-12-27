@@ -70,6 +70,12 @@ struct Args {
     /// demonstrated through this recipe, so $5M is already generous jackpot accounting.
     #[arg(long, default_value_t = 5_000_000)]
     ev_debt_cap_usd: u64,
+    /// the liquidity cap written into the watchset, usd. measured with QuoterV2 on the
+    /// canonical pool 2026-12-27: negligible impact to ~$500k, tick-crossing gas breaks
+    /// the 2M execute cap beyond ~$1M, unquotable beyond $4M. bites at this size leave
+    /// the position underwater, so whales fragment across consecutive blocks for free.
+    #[arg(long, default_value_t = 500_000)]
+    max_cover_usd: u64,
 }
 
 /// cache format is {"scanned_to": N, "candidates": [...]}; the legacy bare array
@@ -541,7 +547,12 @@ async fn main() -> Result<()> {
     out.push_str("debt_decimals = 6\n");
     out.push_str("bonus_bps = 500          # WETH liquidation bonus on Aave V3 mainnet\n");
     out.push_str("conversion_bps = 150     # slippage allowance over oracle-value conversion incl. the pool fee\n");
-    out.push_str("execute_gas = \"1800000\"  # modelled batch cost at the configured batch size\n\n");
+    out.push_str("execute_gas = \"1800000\"  # modelled batch cost at the configured batch size\n");
+    out.push_str(&format!(
+        "max_cover = \"{}\"  # liquidity cap, debt units (${} x 1e6): measured QuoterV2 impact curve, see solver source\n\n",
+        (args.max_cover_usd as u128) * 1_000_000,
+        args.max_cover_usd
+    ));
     out.push_str("users = [\n");
     for (owner, debt, coll, hf, _) in &ranked {
         let checksum = checksum_addr(owner);

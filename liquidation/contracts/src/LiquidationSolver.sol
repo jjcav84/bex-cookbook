@@ -101,6 +101,7 @@ contract LiquidationSolver {
         uint256 minProfitWei; // the operator's floor: below it, no batch is worth a block slot
         uint256 weiPerGas; // gas-cost coverage the plan must clear, wei per modelled gas unit
         uint256 executeGas; // modelled execute gas for the batch at cap (operator-measured)
+        uint256 maxCoverAmount; // the liquidity cap: the most debt one batch covers, in debt units
         uint16 builderShareBps;
         address recipient;
         bytes32 tag;
@@ -185,8 +186,15 @@ contract LiquidationSolver {
         if (debt == 0) return 0;
 
         // the cover mirrors the pool's close factor: everything below the full-close
-        // threshold, half otherwise
+        // threshold, half otherwise. That factor is a maximum, not a mandate: the funding
+        // swap is also the conversion, and its price impact and tick-crossing gas are
+        // superlinear in size. Measured on the canonical WETH/USDC pool (2026-12-27, QuoterV2):
+        // negligible impact to ~$500k, +0.7% at $1M with swap gas 1.2M of the 2M execute cap,
+        // +5% at $2M with 3.6M gas, unquotable beyond $4M. A max close past the cap cannot
+        // land at all; a capped bite lands, and because a partial close leaves the position
+        // underwater, the lane fragments whales across consecutive blocks for free.
         cover = hf < FULL_CLOSE_HF ? debt : debt / 2;
+        if (cover > p.maxCoverAmount) cover = p.maxCoverAmount;
 
         // the cover discipline the live replays taught, in Aave's own arithmetic. First the
         // exact debt a full seizure of the collateral repays - the same inverse computation

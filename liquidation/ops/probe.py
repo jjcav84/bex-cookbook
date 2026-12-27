@@ -27,11 +27,11 @@ solver_bytes = bytes.fromhex(solver_hex[2:] if solver_hex.startswith("0x") else 
 watch_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "example-watchset.json")
 users = json.load(open(watch_path))
 
-SOLVE_SIG = "solve((address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint16,address,bytes32))"
+SOLVE_SIG = "solve((address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint256,uint16,address,bytes32))"
 probe_addr = "0x0000000000000000000000000000000000000001"
 tag = b"\x00" * 32
-params = (users, POOL, USDC, False, 6, 500, 150, 0, 2_000_000_000_000_000, 0, 1_800_000, 5000, probe_addr, tag)
-enc = encode(["(address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint16,address,bytes32)"], [params])
+params = (users, POOL, USDC, False, 6, 500, 150, 0, 2_000_000_000_000_000, 0, 1_800_000, 500_000_000_000, 5000, probe_addr, tag)
+enc = encode(["(address[],address,address,bool,uint256,uint256,uint256,uint160,uint256,uint256,uint256,uint256,uint16,address,bytes32)"], [params])
 calldata = "0x" + (keccak(text=SOLVE_SIG)[:4] + enc).hex()
 
 # install the solver at a throwaway address via eth_call state override

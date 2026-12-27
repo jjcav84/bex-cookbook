@@ -28,6 +28,12 @@ pub struct WatchSet {
     /// Modelled execute gas per batch at the configured batch size.
     #[serde(with = "serde_u256")]
     pub execute_gas: alloy::primitives::U256,
+    /// The liquidity cap: the most debt one position's cover reaches, in debt units.
+    /// Aave's close factor is a maximum, not a mandate — past this size the funding
+    /// swap's tick-crossing gas and price impact make the execute unlandable. Measured
+    /// against the canonical pool with QuoterV2; see the solver source for the curve.
+    #[serde(with = "serde_u256")]
+    pub max_cover: alloy::primitives::U256,
     /// The positions, largest-first. Curated: positions whose collateral is the batch's and
     /// whose size pays for inclusion when they go.
     pub users: Vec<Address>,
