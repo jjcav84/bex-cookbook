@@ -280,7 +280,12 @@ async fn main() -> Result<()> {
                     calls.push(("eth_call".to_string(), json!([{"to": A_WETH, "data": encode_call(SEL_BALANCE_OF, owner)}, "latest"])));
                 }
                 let mut out = Vec::new();
-                match rpc_batch(&client, &url, calls).await {
+                let mut batch_res = rpc_batch(&client, &url, calls.clone()).await;
+                if batch_res.is_err() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    batch_res = rpc_batch(&client, &url, calls).await;
+                }
+                match batch_res {
                     Ok(res) => {
                         for (i, owner) in chunk.iter().enumerate() {
                             let acct = res.get(i * 3).cloned().unwrap_or(Value::Null);
@@ -312,11 +317,24 @@ async fn main() -> Result<()> {
     rows.dedup();
     eprintln!("evaluated {} positions", rows.len());
 
-    // 4. prices for the collateral-coverage check
-    let weth_price = rpc(&client, &url, "eth_call", json!([{"to": AAVE_ORACLE, "data": encode_call(SEL_GET_ASSET_PRICE, WETH)}, "latest"]))
-        .await
-        .map(|v| v.as_str().map(word0).unwrap_or(0))
-        .unwrap_or(0);
+    // 4. prices for the collateral-coverage check. a failure here must abort: writing a set
+    // priced at zero silently filters out every position, which is how empty watchsets happen.
+    let mut weth_price = 0u128;
+    for attempt in 1..=4 {
+        match rpc(&client, &url, "eth_call", json!([{"to": AAVE_ORACLE, "data": encode_call(SEL_GET_ASSET_PRICE, WETH)}, "latest"])).await {
+            Ok(v) => {
+                weth_price = v.as_str().map(word0).unwrap_or(0);
+                if weth_price > 0 {
+                    break;
+                }
+            }
+            Err(e) => eprintln!("warn: price fetch attempt {}: {}", attempt, e),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    }
+    if weth_price == 0 {
+        anyhow::bail!("weth oracle price fetch failed after retries - refusing to write a set priced blind");
+    }
     eprintln!("weth oracle price (8dp): {}", weth_price);
 
     // 5. filter and rank
@@ -374,6 +392,9 @@ async fn main() -> Result<()> {
         ));
     }
     out.push_str("]\n");
+    if ranked.is_empty() {
+        anyhow::bail!("no positions passed the filters - refusing to write an empty watch set");
+    }
     std::fs::write(&args.out, &out).with_context(|| format!("write {}", args.out))?;
     eprintln!("wrote {} positions to {}", ranked.len(), args.out);
     print!("{}", out);
