@@ -52,6 +52,9 @@ struct Args {
     /// positions to write, largest debt first (the pending cap budgets the shards)
     #[arg(long, default_value_t = 14)]
     max_users: usize,
+    /// reuse the cached candidate list next to the output file instead of rescanning
+    #[arg(long, default_value_t = false)]
+    use_cache: bool,
 }
 
 fn pad32_addr(addr: &str) -> String {
@@ -83,7 +86,9 @@ async fn rpc_batch(client: &reqwest::Client, url: &str, calls: Vec<(String, Valu
             .collect(),
     );
     let resp: Value = client.post(url).json(&body).send().await?.json().await?;
-    let arr = resp.as_array().context("batch reply not an array")?;
+    let arr = resp
+        .as_array()
+        .with_context(|| format!("batch reply not an array: {}", &resp.to_string()[..resp.to_string().len().min(200)]))?;
     let mut out = vec![Value::Null; arr.len()];
     for item in arr {
         let id = item["id"].as_u64().unwrap_or(0) as usize;
@@ -187,35 +192,45 @@ async fn main() -> Result<()> {
         "address": AAVE_POOL,
         "topics": [BORROW_TOPIC, usdc_topic],
     });
-    let logs = scan_logs(&client, &url, filter, start, head).await?;
-    eprintln!("borrow events: {}", logs.len());
+    let cache_path = format!("{}.candidates.json", args.out);
+    let candidates: Vec<String> = if args.use_cache {
+        let s = std::fs::read_to_string(&cache_path).with_context(|| format!("read {}", cache_path))?;
+        let v: Vec<String> = serde_json::from_str(&s).context("parse candidates cache")?;
+        eprintln!("loaded {} candidates from cache {}", v.len(), cache_path);
+        v
+    } else {
+        let logs = scan_logs(&client, &url, filter, start, head).await?;
+        eprintln!("borrow events: {}", logs.len());
 
-    // 2. dedupe position owners (onBehalfOf, topic2), track the largest single borrow
-    let mut max_borrow: HashMap<String, u128> = HashMap::new();
-    for l in &logs {
-        let topics = l["topics"].as_array().cloned().unwrap_or_default();
-        if topics.len() < 3 {
-            continue;
+        // 2. dedupe position owners (onBehalfOf, topic2), track the largest single borrow
+        let mut max_borrow: HashMap<String, u128> = HashMap::new();
+        for l in &logs {
+            let topics = l["topics"].as_array().cloned().unwrap_or_default();
+            if topics.len() < 3 {
+                continue;
+            }
+            let owner = format!("0x{}", &topics[2].as_str().unwrap_or("")[26..]);
+            let data = l["data"].as_str().unwrap_or("0x");
+            let amount = word(data, 1); // (user, amount, rateMode, borrowRate): amount is word 1
+            let e = max_borrow.entry(owner).or_insert(0);
+            if amount > *e {
+                *e = amount;
+            }
         }
-        let owner = format!("0x{}", &topics[2].as_str().unwrap_or("")[26..]);
-        let data = l["data"].as_str().unwrap_or("0x");
-        let amount = word(data, 1); // (user, amount, rateMode, borrowRate): amount is word 1
-        let e = max_borrow.entry(owner).or_insert(0);
-        if amount > *e {
-            *e = amount;
-        }
-    }
-    let min_borrow = (args.min_borrow_usd as u128) * 1_000_000; // USDC 6dp
-    let candidates: Vec<String> = max_borrow
-        .iter()
-        .filter(|(_, &amt)| amt >= min_borrow)
-        .map(|(o, _)| o.clone())
-        .collect();
-    eprintln!("distinct borrowers: {}, above ${} prefilter: {}", max_borrow.len(), args.min_borrow_usd, candidates.len());
+        let min_borrow = (args.min_borrow_usd as u128) * 1_000_000; // USDC 6dp
+        let c: Vec<String> = max_borrow
+            .iter()
+            .filter(|(_, &amt)| amt >= min_borrow)
+            .map(|(o, _)| o.clone())
+            .collect();
+        eprintln!("distinct borrowers: {}, above ${} prefilter: {}", max_borrow.len(), args.min_borrow_usd, c.len());
+        std::fs::write(&cache_path, serde_json::to_string(&c)?).with_context(|| format!("write {}", cache_path))?;
+        c
+    };
 
     // 3. evaluate candidates live: account data, debt balance, collateral balance
     let mut rows: Vec<(String, u128, u128, u128)> = Vec::new(); // (owner, debtUnits, aWethUnits, hfScaled)
-    for chunk in candidates.chunks(40) {
+    for chunk in candidates.chunks(16) {
         let mut calls = Vec::new();
         for owner in chunk {
             calls.push(("eth_call".to_string(), json!([{"to": AAVE_POOL, "data": encode_call(SEL_GET_USER_ACCOUNT_DATA, owner)}, "latest"])));
