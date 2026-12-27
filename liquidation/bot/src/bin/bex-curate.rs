@@ -64,7 +64,7 @@ fn encode_call(sel: &str, addr: &str) -> String {
 
 async fn rpc(client: &reqwest::Client, url: &str, method: &str, params: Value) -> Result<Value> {
     let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-    let resp: Value = client.post(url).json(&body).send().await?.json().await?;
+    let mut resp: Value = client.post(url).json(&body).send().await?.json().await?;
     if let Some(err) = resp.get("error") {
         anyhow::bail!("{}: {}", method, err);
     }
@@ -151,7 +151,7 @@ async fn main() -> Result<()> {
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?;
     let url = args.rpc.clone();
 
-    let head = hexu(&rpc(&client, &url, "eth_blockNumber", json!([])).await?);
+    let head = hexu(&rpc(&client, &url, "eth_blockNumber", json!([])).await?) as u64;
     let start = head.saturating_sub(args.lookback_blocks);
     eprintln!("scanning Borrow(USDC) events: blocks {}..{} ({} days)", start, head, args.lookback_blocks / 7200);
 
